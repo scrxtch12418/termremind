@@ -146,42 +146,71 @@ def next_occurrence(
     after: Optional[dt.datetime] = None,
     weekdays: Optional[list[int]] = None,
 ) -> str:
-    """Compute the next scheduled 'YYYY-MM-DD HH:MM' for a recurring reminder."""
+    """Compute the next scheduled 'YYYY-MM-DD HH:MM' strictly after `after`."""
     base = dt.datetime.strptime(due_at, DATETIME_FMT)
     ref = after or now_local()
 
-    def step(d: dt.datetime) -> dt.datetime:
-        if repeat == "daily":
-            return d + dt.timedelta(days=1)
-        if repeat == "weekly":
-            return d + dt.timedelta(weeks=1)
-        if repeat == "biweekly":
-            return d + dt.timedelta(weeks=2)
-        if repeat == "monthly":
-            return _add_months(d, 1)
-        if repeat == "yearly":
-            return _add_years(d, 1)
-        if repeat == "weekdays":
-            nxt = d + dt.timedelta(days=1)
-            while nxt.weekday() >= 5:
-                nxt += dt.timedelta(days=1)
-            return nxt
-        if repeat == "custom" and weekdays:
-            allowed = set(weekdays)
-            nxt = d + dt.timedelta(days=1)
-            for _ in range(8):
-                if nxt.weekday() in allowed:
-                    return nxt
-                nxt += dt.timedelta(days=1)
-            return nxt
-        raise ValueError(f"Unknown recurrence: {repeat}")
+    if repeat == "daily":
+        delta_days = max(1, (ref.date() - base.date()).days) if ref > base else 1
+        nxt = base + dt.timedelta(days=delta_days)
+        while nxt <= ref:
+            nxt += dt.timedelta(days=1)
+        return format_dt(nxt)
 
-    nxt = step(base)
-    guard = 0
-    while nxt <= ref and guard < 2000:
-        nxt = step(nxt)
-        guard += 1
-    return format_dt(nxt)
+    if repeat == "weekly":
+        delta_weeks = max(1, (ref.date() - base.date()).days // 7) if ref > base else 1
+        nxt = base + dt.timedelta(weeks=delta_weeks)
+        while nxt <= ref:
+            nxt += dt.timedelta(weeks=1)
+        return format_dt(nxt)
+
+    if repeat == "biweekly":
+        delta_cycles = max(1, (ref.date() - base.date()).days // 14) if ref > base else 1
+        nxt = base + dt.timedelta(weeks=2 * delta_cycles)
+        while nxt <= ref:
+            nxt += dt.timedelta(weeks=2)
+        return format_dt(nxt)
+
+    if repeat == "monthly":
+        months = max(1, (ref.year - base.year) * 12 + (ref.month - base.month)) if ref > base else 1
+        nxt = _add_months(base, months)
+        while nxt <= ref:
+            months += 1
+            nxt = _add_months(base, months)
+        return format_dt(nxt)
+
+    if repeat == "yearly":
+        years = max(1, ref.year - base.year) if ref > base else 1
+        nxt = _add_years(base, years)
+        while nxt <= ref:
+            years += 1
+            nxt = _add_years(base, years)
+        return format_dt(nxt)
+
+    if repeat == "weekdays":
+        nxt = (
+            dt.datetime.combine(ref.date(), base.time())
+            if ref.date() > base.date()
+            else base + dt.timedelta(days=1)
+        )
+        while nxt <= ref or nxt.weekday() >= 5:
+            nxt += dt.timedelta(days=1)
+        return format_dt(nxt)
+
+    if repeat == "custom" and weekdays:
+        allowed = set(weekdays)
+        nxt = (
+            dt.datetime.combine(ref.date(), base.time())
+            if ref.date() > base.date()
+            else base + dt.timedelta(days=1)
+        )
+        for _ in range(15):
+            if nxt > ref and nxt.weekday() in allowed:
+                return format_dt(nxt)
+            nxt += dt.timedelta(days=1)
+        return format_dt(nxt)
+
+    raise ValueError(f"Unknown recurrence: {repeat}")
 
 
 def task_occurs_on(task: "Task", target_date: dt.date) -> bool:
