@@ -91,9 +91,10 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
 
         items: list[tuple[str, object]] = []
         if tab_idx == 0:
-            pending = [t for t in tasks if not t.done]
-            pending.sort(key=lambda t: (0 if t.is_overdue() else 1, t.due_at or "9999", t.id))
-            items = [("task", t) for t in pending]
+            pending_tasks = [t for t in tasks if not t.done]
+            pending_tasks.sort(key=lambda t: (0 if t.is_overdue() else 1, t.due_at or "9999", t.id))
+            pending_md = [mi for mi in md_items if not mi.done]
+            items = [("task", t) for t in pending_tasks] + [("md", mi) for mi in pending_md]
         elif tab_idx == 1:
             for t in tasks:
                 if filter_modes[filter_idx] == "pending" and t.done:
@@ -114,8 +115,13 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
         stdscr.erase()
 
         done_tasks = sum(1 for t in tasks if t.done)
-        bar = progress_bar(done_tasks, len(tasks), width=14)
-        header = f" termremind  |  Tasks {bar}  |  Filter: {filter_modes[filter_idx]}"
+        done_md = sum(1 for mi in md_items if mi.done)
+        progress_parts: list[str] = []
+        if tasks or not md_items:
+            progress_parts.append(f"Tasks {progress_bar(done_tasks, len(tasks), width=12)}")
+        if md_items:
+            progress_parts.append(f"MD {progress_bar(done_md, len(md_items), width=12)}")
+        header = f" termremind  |  {'  |  '.join(progress_parts)}  |  Filter: {filter_modes[filter_idx]}"
         stdscr.addnstr(0, 0, header, max(1, w - 1), curses.color_pair(2) | curses.A_BOLD)
 
         tx = 1
@@ -167,8 +173,9 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
                 else:
                     assert isinstance(obj, MarkdownItem)
                     mark = "[x]" if obj.done else "[ ]"
-                    line = f" {mark} m{obj.index} {strip_markdown(obj.title)}"
-                    attr = curses.color_pair(1) if obj.done else curses.A_NORMAL
+                    prefix = " [MD]" if tab_idx == 0 else ""
+                    line = f" {mark}{prefix} m{obj.index} {strip_markdown(obj.title)}"
+                    attr = curses.color_pair(1) if obj.done else (curses.color_pair(2) if tab_idx == 0 else curses.A_NORMAL)
 
                 if is_sel:
                     attr = curses.A_REVERSE | curses.A_BOLD

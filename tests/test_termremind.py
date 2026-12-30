@@ -10,7 +10,7 @@ from unittest import mock
 import pytest
 
 from termremind import cli, notifier, storage
-from termremind.models import Task, next_occurrence, normalize_tags, parse_due_spec
+from termremind.models import Task, next_occurrence, normalize_tags, parse_due_spec, strip_markdown
 
 
 @pytest.fixture()
@@ -156,6 +156,25 @@ def test_notifier_linux_uses_notify_send_safely() -> None:
         assert called_cmd[0] == "/usr/bin/notify-send"
         assert "--" in called_cmd
         assert "$(rm -rf /)" in called_cmd
+
+
+def test_strip_markdown_and_today_view(isolated_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert strip_markdown("**Day 1** *(60-90m)* `cmd` [link](https://example.com)") == "Day 1 (60-90m) cmd link"
+    md_file = tmp_path / "plan.md"
+    md_file.write_text(
+        "## Week 1\n"
+        "- [ ] **Step 1 — Setup** *(45m)*\n"
+        "  - **Lab:** Install tools\n"
+        "  - **Done when:** Everything works\n",
+        encoding="utf-8",
+    )
+    assert cli.main(["link", str(md_file)]) == 0
+    assert cli.main(["today"]) == 0
+    out = capsys.readouterr().out
+    assert "Step 1 — Setup" in out
+    assert "45m" in out
+    assert "*(45m)*" not in out
+    assert "0/0" not in out
 
 
 def test_notifier_windows_passes_env_vars_no_shell_injection() -> None:

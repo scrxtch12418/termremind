@@ -35,9 +35,11 @@ from .storage import (
 from .tui import launch_tui
 
 try:
+    from rich import box
     from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
+    from rich.text import Text
     HAS_RICH = True
 except ImportError:
     HAS_RICH = False
@@ -156,58 +158,194 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _format_detail_rich(detail: str) -> "Text":
+    cleaned = strip_markdown(detail)
+    t = Text("  • ", style="cyan")
+    if ":" in cleaned:
+        label, rest = cleaned.split(":", 1)
+        if len(label) <= 22:
+            t.append(f"{label}:", style="bold white")
+            t.append(rest, style="white")
+            return t
+    t.append(cleaned, style="white")
+    return t
+
+
+def _split_md_title(raw_title: str) -> tuple[str, str]:
+    """Extract optional trailing *(duration/meta)* tag from a Markdown checklist title."""
+    import re
+    m = re.match(r"^(.*?)\s*\*\(([^)]+)\)\*\s*$", raw_title.strip())
+    if m:
+        return strip_markdown(m.group(1)), m.group(2).strip()
+    return strip_markdown(raw_title), ""
+
+
 def _cmd_today(_args: argparse.Namespace) -> int:
     tasks = load_tasks()
     now = now_local()
     overdue = [t for t in tasks if t.is_overdue(now)]
     due_today = [t for t in tasks if t.is_due_today(now) and not t.is_overdue(now)]
     high_pri = [t for t in tasks if not t.done and t.priority == "high" and t not in overdue and t not in due_today]
+    other_pending = [
+        t for t in tasks
+        if not t.done and t not in overdue and t not in due_today and t not in high_pri
+    ]
     done_count = sum(1 for t in tasks if t.done)
-    bar = progress_bar(done_count, len(tasks), width=20)
+
+    md_path = get_linked_markdown_path()
+    md_items = []
+    md_done = 0
+    md_next = None
+    if md_path is not None:
+        md_items, _ = parse_markdown_checklist(md_path)
+        md_done = sum(1 for i in md_items if i.done)
+        md_next = next((i for i in md_items if not i.done), None)
+
+    has_task_sections = bool(overdue or due_today or high_pri)
 
     if HAS_RICH:
         console = Console()
-        lines: list[str] = []
-        if overdue:
-            lines.append("[bold red]Overdue[/bold red]")
-            for t in overdue:
-                lines.append(f"  - #{t.id} {t.text}  [red]({t.due_at})[/red]")
-        if due_today:
-            if lines:
-                lines.append("")
-            lines.append("[bold yellow]Due Today[/bold yellow]")
-            for t in due_today:
-                lines.append(f"  - #{t.id} {t.text}  [dim]({t.due_at})[/dim]")
-        if high_pri:
-            if lines:
-                lines.append("")
-            lines.append("[bold magenta]High Priority[/bold magenta]")
-            for t in high_pri:
-                lines.append(f"  - #{t.id} {t.text}")
-        if not lines:
-            lines.append("[dim]Nothing overdue or due today. Add a task with: termremind add \"...\" --in 30m[/dim]")
-        console.print(Panel("\n".join(lines), title="[bold green]termremind — Today[/bold green]", subtitle=bar, border_style="green"))
-    else:
-        print(f"termremind — Today {bar}")
-        if overdue:
-            _render_tasks_plain(overdue, "Overdue:")
-        if due_today:
-            _render_tasks_plain(due_today, "Due Today:")
-        if high_pri:
-            _render_tasks_plain(high_pri, "High Priority:")
-        if not (overdue or due_today or high_pri):
-            print("  Nothing overdue or due today.")
+        date_str = now.strftime("%a, %b %d")
+        header = Text()
+        header.append("termremind", style="bold green")
+        header.append("  ·  ", style="dim")
+        header.append(date_str, style="bold white")
+        if tasks:
+            header.append("  ·  ", style="dim")
+            header.append(f"Tasks {progress_bar(done_count, len(tasks), width=8)}", style="cyan")
+        if md_items and md_path is not None:
+            header.append("  ·  ", style="dim")
+            header.append(f"{md_path.stem} {progress_bar(md_done, len(md_items), width=8)}", style="green")
+        console.print()
+        console.print(header)
+        console.print()
 
-    md_path = get_linked_markdown_path()
-    if md_path is not None:
-        items, _ = parse_markdown_checklist(md_path)
-        nxt = next((i for i in items if not i.done), None)
-        if nxt:
-            md_done = sum(1 for i in items if i.done)
-            print(f"\nNext from {md_path.name} ({md_done}/{len(items)} done):")
-            print(f"  m{nxt.index}: {strip_markdown(nxt.title)}")
-            for d in nxt.details:
+        if has_task_sections:
+            groups: list[tuple[str, str, list[Task]]] = []
+            if overdue:
+                groups.append(("OVERDUE", "red", overdue))
+            if due_today:
+                groups.append(("DUE TODAY", "yellow", due_today))
+            if high_pri:
+                groups.append(("HIGH PRIORITY", "magenta", high_pri))
+
+            body = Table.grid(expand=True, padding=(0, 1))
+            body.add_column("ID", style="dim", justify="right", width=4, no_wrap=True)
+            body.add_column("Task", ratio=1)
+            body.add_column("Meta", justify="right", no_wrap=True)
+
+            for g_idx, (label, style, group) in enumerate(groups):
+                if g_idx > 0:
+                    body.add_row("", "", "")
+                body.add_row(Text("•", style=f"bold {style}"), Text(label, style=f"bold {style}"), "")
+                for t in group:
+                    meta_parts: list[str] = []
+                    if t.tags:
+                        meta_parts.append(_format_tags(t.tags))
+                    if t.due_at:
+                        meta_parts.append(t.due_at)
+                    body.add_row(f"#{t.id}", t.text, Text("  ".join(meta_parts), style=style if style == "red" else "dim"))
+
+            console.print(
+                Panel(
+                    body,
+                    title="[bold]Today's Tasks[/bold]",
+                    title_align="left",
+                    box=box.ROUNDED,
+                    border_style="red" if overdue else ("yellow" if due_today else "magenta"),
+                    padding=(1, 2),
+                )
+            )
+            console.print()
+        elif other_pending:
+            console.print(
+                f"  [dim]{len(other_pending)} pending task(s) with no due date today — run [bold]termremind list --pending[/bold] to view.[/dim]\n"
+            )
+
+        if md_path is not None and md_items:
+            if md_next:
+                clean_title, duration = _split_md_title(md_next.title)
+                card = Text()
+                if md_next.section:
+                    card.append(md_next.section, style="bold cyan")
+                if duration:
+                    if md_next.section:
+                        card.append("  ·  ", style="dim")
+                    card.append(duration, style="yellow")
+                if md_next.section or duration:
+                    card.append("\n\n")
+                card.append(clean_title, style="bold white")
+                card.append(f"  (m{md_next.index})\n", style="dim")
+                for d in md_next.details:
+                    card.append("\n")
+                    card.append_text(_format_detail_rich(d))
+                card.append("\n\n")
+                card.append("Mark done: ", style="dim")
+                card.append(f"termremind done m{md_next.index}", style="bold green")
+                card.append("   ·   ", style="dim")
+                card.append("TUI: ", style="dim")
+                card.append("termremind", style="bold")
+
+                console.print(
+                    Panel(
+                        card,
+                        title=f"[bold green]Next Up · {md_path.name}[/bold green]",
+                        title_align="left",
+                        subtitle=f"[dim]{md_done}/{len(md_items)} done[/dim]",
+                        subtitle_align="right",
+                        box=box.ROUNDED,
+                        border_style="green",
+                        padding=(1, 2),
+                    )
+                )
+            else:
+                console.print(
+                    Panel(
+                        f"[bold green]All {len(md_items)} checklist items in {md_path.name} are done![/bold green]",
+                        box=box.ROUNDED,
+                        border_style="green",
+                        padding=(1, 2),
+                    )
+                )
+            console.print()
+
+        if not has_task_sections and not other_pending and md_next is None and not md_items:
+            console.print(
+                Panel(
+                    "[white]All clear — nothing due today.[/white]\n\n"
+                    "[dim]Add a task:[/dim]  [bold]termremind add \"Read chapter 2\" --in 45m[/bold]\n"
+                    "[dim]Link a plan:[/dim] [bold]termremind link path/to/checklist.md[/bold]",
+                    title="[bold green]Today[/bold green]",
+                    title_align="left",
+                    box=box.ROUNDED,
+                    border_style="green",
+                    padding=(1, 2),
+                )
+            )
+            console.print()
+        elif not has_task_sections and not other_pending:
+            console.print("[dim]  No standalone tasks due today · Add one: [bold]termremind add \"...\" --in 30m[/bold][/dim]\n")
+    else:
+        print(f"termremind — {now.strftime('%a, %b %d')}")
+        if tasks:
+            print(f"Tasks: {progress_bar(done_count, len(tasks), unicode_chars=False)}")
+        if overdue:
+            _render_tasks_plain(overdue, "\nOverdue:")
+        if due_today:
+            _render_tasks_plain(due_today, "\nDue Today:")
+        if high_pri:
+            _render_tasks_plain(high_pri, "\nHigh Priority:")
+        if md_path is not None and md_next:
+            clean_title, duration = _split_md_title(md_next.title)
+            dur_str = f" ({duration})" if duration else ""
+            print(f"\nNext from {md_path.name} ({md_done}/{len(md_items)} done):")
+            if md_next.section:
+                print(f"  [{md_next.section}]")
+            print(f"  m{md_next.index}: {clean_title}{dur_str}")
+            for d in md_next.details:
                 print(f"    - {strip_markdown(d)}")
+        elif not (overdue or due_today or high_pri):
+            print("  All clear — nothing overdue or due today.")
     return 0
 
 

@@ -124,14 +124,27 @@ def normalize_tags(raw_tags: Optional[list[str]]) -> list[str]:
     return seen
 
 
+_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+_ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+?)\*(?!\*)")
+_CODE_RE = re.compile(r"`([^`\n]+?)`")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+
+
 def strip_markdown(text: str) -> str:
-    return text.replace("**", "").replace("`", "").strip()
+    """Remove common inline Markdown markers while keeping readable text."""
+    s = _LINK_RE.sub(r"\1", text)
+    s = _BOLD_RE.sub(r"\1", s)
+    s = _ITALIC_RE.sub(r"\1", s)
+    s = _CODE_RE.sub(r"\1", s)
+    return s.strip()
 
 
-def progress_bar(done: int, total: int, width: int = 20) -> str:
+def progress_bar(done: int, total: int, width: int = 20, unicode_chars: bool = True) -> str:
     if total <= 0:
-        return f"[{' ' * width}] 0/0"
+        return "0/0"
     filled = int(round(width * done / total))
+    if unicode_chars:
+        return f"{'█' * filled}{'░' * (width - filled)}  {done}/{total}"
     return f"[{'#' * filled}{'-' * (width - filled)}] {done}/{total}"
 
 
