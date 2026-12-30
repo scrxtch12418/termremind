@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=77.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "termremind"
+version = "0.1.0"
+description = "Cross-platform terminal todo & desktop reminder app with optional Markdown/Obsidian checklist sync."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+    { name = "Sarvasva" },
+]
+keywords = ["cli", "tui", "todo", "reminders", "notifications", "terminal", "obsidian", "markdown"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Utilities",
+]
+dependencies = []
+
+[project.optional-dependencies]
+rich = ["rich>=13.0"]
+windows = ["windows-curses>=2.3; sys_platform == 'win32'"]
+full = ["rich>=13.0", "windows-curses>=2.3; sys_platform == 'win32'"]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+termremind = "termremind.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/scrxtch12418/termremind"
+Repository = "https://github.com/scrxtch12418/termremind"
+Issues = "https://github.com/scrxtch12418/termremind/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

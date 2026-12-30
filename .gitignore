@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+
+# Local user data (never commit personal tasks)
+tasks.json
+config.json
+*.local.md
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
