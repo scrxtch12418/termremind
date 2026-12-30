@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import re
 from dataclasses import dataclass, field
 from typing import Optional
 
 PRIORITIES = ("low", "normal", "high")
-RECURRENCES = ("daily", "weekdays", "weekly")
+RECURRENCES = ("daily", "weekdays", "weekly", "biweekly", "monthly", "yearly")
+DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+DAY_NAME_TO_IDX = {name: i for i, name in enumerate(DAY_NAMES)}
 DATETIME_FMT = "%Y-%m-%d %H:%M"
 
 REL_TIME_RE = re.compile(r"^\+?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?$")
@@ -89,7 +92,60 @@ def parse_due_spec(
     return None
 
 
-def next_occurrence(due_at: str, repeat: str, after: Optional[dt.datetime] = None) -> str:
+def _add_months(d: dt.datetime, months: int) -> dt.datetime:
+    total = (d.month - 1) + months
+    year = d.year + total // 12
+    month = (total % 12) + 1
+    last_day = calendar.monthrange(year, month)[1]
+    return d.replace(year=year, month=month, day=min(d.day, last_day))
+
+
+def _add_years(d: dt.datetime, years: int) -> dt.datetime:
+    year = d.year + years
+    last_day = calendar.monthrange(year, d.month)[1]
+    return d.replace(year=year, day=min(d.day, last_day))
+
+
+def parse_weekdays(raw: Optional[str]) -> Optional[list[int]]:
+    """Parse 'mon,wed,fri' into sorted weekday ints (0=Mon..6=Sun)."""
+    if not raw:
+        return None
+    result: list[int] = []
+    for part in raw.lower().split(","):
+        token = part.strip()[:3]
+        if token not in DAY_NAME_TO_IDX:
+            raise ValueError("Invalid weekday. Use comma-separated names like 'mon,wed,fri'.")
+        idx = DAY_NAME_TO_IDX[token]
+        if idx not in result:
+            result.append(idx)
+    return sorted(result)
+
+
+def format_weekdays(days: Optional[list[int]]) -> str:
+    if not days:
+        return ""
+    return ",".join(DAY_NAMES[d] for d in sorted(days) if 0 <= d <= 6)
+
+
+def parse_date_only(raw: str) -> dt.date:
+    s = raw.strip().lower()
+    today = now_local().date()
+    if s == "today":
+        return today
+    if s == "tomorrow":
+        return today + dt.timedelta(days=1)
+    try:
+        return dt.datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise ValueError("Use date format 'YYYY-MM-DD' (or 'today' / 'tomorrow').") from exc
+
+
+def next_occurrence(
+    due_at: str,
+    repeat: str,
+    after: Optional[dt.datetime] = None,
+    weekdays: Optional[list[int]] = None,
+) -> str:
     """Compute the next scheduled 'YYYY-MM-DD HH:MM' for a recurring reminder."""
     base = dt.datetime.strptime(due_at, DATETIME_FMT)
     ref = after or now_local()
@@ -99,17 +155,73 @@ def next_occurrence(due_at: str, repeat: str, after: Optional[dt.datetime] = Non
             return d + dt.timedelta(days=1)
         if repeat == "weekly":
             return d + dt.timedelta(weeks=1)
+        if repeat == "biweekly":
+            return d + dt.timedelta(weeks=2)
+        if repeat == "monthly":
+            return _add_months(d, 1)
+        if repeat == "yearly":
+            return _add_years(d, 1)
         if repeat == "weekdays":
             nxt = d + dt.timedelta(days=1)
-            while nxt.weekday() >= 5:  # Sat=5, Sun=6
+            while nxt.weekday() >= 5:
+                nxt += dt.timedelta(days=1)
+            return nxt
+        if repeat == "custom" and weekdays:
+            allowed = set(weekdays)
+            nxt = d + dt.timedelta(days=1)
+            for _ in range(8):
+                if nxt.weekday() in allowed:
+                    return nxt
                 nxt += dt.timedelta(days=1)
             return nxt
         raise ValueError(f"Unknown recurrence: {repeat}")
 
     nxt = step(base)
-    while nxt <= ref:
+    guard = 0
+    while nxt <= ref and guard < 2000:
         nxt = step(nxt)
+        guard += 1
     return format_dt(nxt)
+
+
+def task_occurs_on(task: "Task", target_date: dt.date) -> bool:
+    """Return True if a pending task is due or projected to recur on target_date."""
+    if task.done or not task.due_at:
+        return False
+    due = parse_dt(task.due_at)
+    if due is None:
+        return False
+    start = due.date()
+    if target_date == start:
+        return True
+    if target_date < start or not task.repeat:
+        return False
+
+    if task.repeat == "daily":
+        return True
+    if task.repeat == "weekdays":
+        return target_date.weekday() < 5
+    if task.repeat == "weekly":
+        return (target_date - start).days % 7 == 0
+    if task.repeat == "biweekly":
+        return (target_date - start).days % 14 == 0
+    if task.repeat == "monthly":
+        last_day = calendar.monthrange(target_date.year, target_date.month)[1]
+        return target_date.day == min(start.day, last_day)
+    if task.repeat == "yearly":
+        last_day = calendar.monthrange(target_date.year, target_date.month)[1]
+        return target_date.month == start.month and target_date.day == min(start.day, last_day)
+    if task.repeat == "custom" and task.repeat_days:
+        return target_date.weekday() in task.repeat_days
+    return False
+
+
+def format_repeat_label(repeat: Optional[str], repeat_days: Optional[list[int]] = None) -> str:
+    if not repeat:
+        return ""
+    if repeat == "custom" and repeat_days:
+        return f"every {format_weekdays(repeat_days)}"
+    return repeat
 
 
 def normalize_tags(raw_tags: Optional[list[str]]) -> list[str]:
@@ -158,6 +270,7 @@ class Task:
     note: str = ""
     due_at: Optional[str] = None
     repeat: Optional[str] = None
+    repeat_days: Optional[list[int]] = None
     notified: bool = False
     created_at: str = field(default_factory=lambda: format_dt(now_local()))
     completed_at: Optional[str] = None

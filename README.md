@@ -1,20 +1,21 @@
 # termremind
 
-A lightweight, cross-platform **terminal todo & desktop reminder app** with zero required dependencies and optional **Markdown / Obsidian checklist sync**.
+A lightweight, cross-platform **terminal todo, calendar & desktop reminder app** with zero required dependencies and optional **Markdown / Obsidian checklist sync**.
 
 Works on **Linux**, **macOS**, and **Windows** — no cloud account, no daemon eating RAM, no vendor lock-in.
 
 ## Features
 
-- **Fast CLI & interactive TUI** — manage tasks from the shell or in a split-pane terminal UI (`curses`).
+- **Fast CLI & interactive TUI** — unified views for **Pending**, **Completed**, **Calendar**, and **All**.
+- **Built-in month calendar** — view day-specific tasks and projected recurring schedules right in the terminal (`termremind cal`).
 - **Real OS desktop notifications**
   - **Linux:** `notify-send` + `systemd --user` timers (`Persistent=true` catches up after sleep)
   - **Windows:** native PowerShell toast notifications (with balloon fallback) + Windows Task Scheduler (`schtasks`)
   - **macOS:** `osascript` notifications + `launchd` LaunchAgents
-- **Flexible reminders** — relative (`--in 45m`, `--in 1h30m`), clock time (`--time 21:00`), or date/time (`--at "tomorrow 09:00"`, `--at "2027-01-15 18:30"`).
-- **Recurring reminders** — `--repeat daily`, `weekdays`, or `weekly`.
-- **Priorities, tags, notes, search & export** — export your tasks to Markdown or JSON anytime.
-- **Optional Markdown / Obsidian sync** — run `termremind link path/to/file.md` to view and check off top-level `- [ ]` items directly in any Markdown file.
+- **Flexible reminders & recurrences** — `--in 45m`, `--time 21:00`, `--at "tomorrow 09:00"`, `--repeat daily|weekdays|weekly|biweekly|monthly|yearly`, or custom weekdays via `--days mon,wed,fri`.
+- **Completed & remaining tracker** — see everything you've finished alongside what's left (`termremind completed`).
+- **Priorities, tags, notes, search & export** — export tasks to Markdown or JSON anytime.
+- **Seamless Markdown / Obsidian sync** — run `termremind link path/to/file.md` to pull any `- [ ]` checklist right into your unified task list (no ugly import badges!).
 - **Zero mandatory dependencies** — pure Python standard library (`rich` and `windows-curses` are optional enhancements).
 - **Safe by default** — atomic file writes and safe argument/env passing (no `shell=True`, XML-escaped Windows toasts).
 
@@ -24,7 +25,7 @@ Works on **Linux**, **macOS**, and **Windows** — no cloud account, no daemon e
 
 Requires **Python 3.10+**.
 
-### From GitHub (recommended with `pipx` or `pip`)
+### From GitHub
 
 ```bash
 # Minimal (zero dependencies)
@@ -34,7 +35,7 @@ pip install "git+https://github.com/scrxtch12418/termremind.git"
 pip install "termremind[full] @ git+https://github.com/scrxtch12418/termremind.git"
 ```
 
-### Local editable install (for hacking on it)
+### Local editable install
 
 ```bash
 git clone https://github.com/scrxtch12418/termremind.git
@@ -43,26 +44,29 @@ pip install -e ".[full,dev]"
 pytest
 ```
 
-> **Windows note:** If you want the interactive TUI on Windows, install `windows-curses` (`pip install ".[windows]"` or `pip install ".[full]"`). All CLI commands and desktop notifications work without it.
+> **Windows note:** Install `windows-curses` (`pip install ".[windows]"` or `pip install ".[full]"`) for the interactive TUI. All CLI commands and desktop notifications work without it.
 
 ---
 
 ## Quick Start
 
 ```bash
-# 1. Verify desktop notifications work on your system
+# 1. Test desktop notifications
 termremind notify --test
 
 # 2. Enable background reminders (daily digest at 21:00 + 1-min due check)
 termremind install-timer --time 21:00
 
-# 3. Add a few tasks & reminders
-termremind add "Finish lab report" --priority high -t school --at "tomorrow 18:00"
+# 3. Add day-specific and recurring tasks
+termremind add "Pay rent" --at "2027-01-31 09:00" --repeat monthly
+termremind add "Workout" --time 07:00 --days mon,wed,fri
 termremind add "Stretch break" --in 45m
-termremind add "Review notes" --time 21:00 --repeat weekdays
+termremind add "Finish lab report" -p high -t school --at "tomorrow 18:00"
 
-# 4. Check today's view or open the interactive TUI
+# 4. Explore your views
 termremind today
+termremind cal
+termremind completed
 termremind
 ```
 
@@ -72,19 +76,21 @@ termremind
 
 | Command | Description |
 |---|---|
-| `termremind` / `termremind tui` | Launch interactive split-pane terminal UI |
-| `termremind today` | Show overdue, due-today, and high-priority items |
-| `termremind list [--pending\|--done\|--overdue] [--tag TAG] [--priority P]` | List tasks (and linked Markdown checklist items) |
-| `termremind add "text" [--in 30m \| --time 21:00 \| --at "..."] [--repeat daily\|weekdays\|weekly] [-p low\|normal\|high] [-t tag1,tag2] [--note "..."]` | Add a task or reminder |
-| `termremind done <id \| mN>` | Complete a task (recurring tasks advance to the next occurrence) or Markdown item |
-| `termremind undo <id \| mN>` | Mark a task or Markdown item pending again |
-| `termremind edit <id> [--text ...] [--at ... \| --clear-due] [-p ...] [-t ...] [--repeat ...]` | Edit an existing task |
+| `termremind` / `termremind tui` | Launch interactive terminal UI (`Pending` · `Completed` · `Calendar` · `All`) |
+| `termremind today` | Show overdue, due-today, high-priority, and next-up items |
+| `termremind completed` | Show completed items alongside everything still to do |
+| `termremind cal [--month YYYY-MM \| --day YYYY-MM-DD \| --next]` | Month calendar grid with projected recurring tasks |
+| `termremind list [--pending\|--done\|--overdue] [--tag TAG] [--priority P]` | List all tasks |
+| `termremind add "text" [--in 30m \| --time 21:00 \| --at "..."] [--repeat ...] [--days mon,wed,fri] [-p ...] [-t ...] [--note "..."]` | Add a task or reminder |
+| `termremind done <id \| mN>` | Complete a task (recurring tasks advance automatically) |
+| `termremind undo <id \| mN>` | Reopen a completed task |
+| `termremind edit <id> [--text ...] [--at ... \| --clear-due] [--repeat ...] [--days ...] [-p ...] [-t ...]` | Edit an existing task |
 | `termremind rm <id>` | Delete a task |
 | `termremind clear-done` | Remove all completed tasks |
 | `termremind search <query>` | Search text, notes, and tags |
 | `termremind export [--format markdown\|json] [--out file]` | Export tasks |
 | `termremind notify [--daily \| --test]` | Send due reminders (used automatically by the OS scheduler) |
-| `termremind link <file.md>` / `unlink` | Sync any Markdown / Obsidian `- [ ]` checklist |
+| `termremind link <file.md>` / `unlink` | Sync any Markdown / Obsidian `- [ ]` checklist seamlessly |
 | `termremind install-timer [--time HH:MM]` | Install OS background reminder timers |
 | `termremind remove-timer` | Stop and remove OS background reminder timers |
 | `termremind status` | Show config and background timer status |
@@ -93,30 +99,33 @@ termremind
 
 ## Interactive TUI Controls
 
-| Key | Action |
-|---|---|
-| `j` / `k` or `↑` / `↓` | Move selection |
-| `Space` / `Enter` | Toggle done / undone |
-| `a` | Add a new task (with optional due time, priority, tags) |
-| `d` | Delete selected task |
-| `Tab` | Switch tabs (`Pending` · `All Tasks` · `Linked MD`) |
-| `f` | Cycle filter (`all` · `pending` · `done`) |
-| `n` | Send a desktop notification for the selected item |
-| `q` / `Esc` | Quit |
+**List views (`Pending` · `Completed` · `All`):**
+- `j` / `k` or `↑` / `↓` — move selection
+- `Space` / `Enter` — toggle done / undone (auto-advances recurring tasks)
+- `a` — add a new task (supports due time, repeats, custom weekdays, priority, tags)
+- `d` — delete selected task
+- `Tab` — switch tabs
+- `n` — send a desktop notification for the selected item
+- `q` / `Esc` — quit
+
+**Calendar view:**
+- `h` / `l` or `←` / `→` — previous / next day
+- `j` / `k` or `↑` / `↓` — previous / next week
+- `[` / `]` — previous / next month
+- `t` — jump to today
+- `a` — add a task pre-filled for the selected date
 
 ---
 
 ## Optional: Sync with Obsidian / Markdown
 
-Link any Markdown file containing top-level `- [ ]` / `- [x]` checkboxes:
-
 ```bash
 termremind link ~/notes/roadmap.md
-termremind today          # shows next unchecked item under your tasks
-termremind done m1        # checks off item #1 directly inside roadmap.md
+termremind today          # shows your next unchecked item seamlessly
+termremind completed      # shows completed + remaining across everything
 ```
 
-Your file formatting and headings are preserved verbatim, and writes are atomic. Run `termremind unlink` anytime to disconnect it.
+Checklist items integrate straight into `Pending`, `Completed`, `All`, and `Today` with no import badges, and your file formatting is preserved verbatim via atomic writes.
 
 ---
 
@@ -126,29 +135,11 @@ Your file formatting and headings are preserved verbatim, and writes are atomic.
 - **macOS:** `~/Library/Application Support/termremind/`
 - **Windows:** `%APPDATA%\termremind\`
 
-Override with the `TERMREMIND_HOME` environment variable.
-
----
-
-## Uninstalling Timers
-
-```bash
-termremind remove-timer
-```
-
-- **Linux:** removes `termremind-*.{service,timer}` from `~/.config/systemd/user/`
-- **Windows:** deletes `TermRemindDaily` and `TermRemindCheck` from Task Scheduler
-- **macOS:** unloads and removes `io.termremind.*.plist` from `~/Library/LaunchAgents/`
-
----
+Override with `TERMREMIND_HOME`.
 
 ## Contributing
 
-Issues and PRs are welcome! To contribute:
-
-1. Fork the repo and create a feature branch.
-2. Run `pytest` before opening a PR.
-3. Keep runtime dependencies optional — core features should stay pure Python stdlib.
+Issues and PRs are welcome! Run `pytest` before opening a PR, and keep runtime dependencies optional so core features stay pure Python stdlib.
 
 ## License
 

@@ -98,6 +98,7 @@ def load_tasks() -> list[Task]:
                 note=str(item.get("note", "")),
                 due_at=item.get("due_at"),
                 repeat=item.get("repeat"),
+                repeat_days=list(item["repeat_days"]) if item.get("repeat_days") else None,
                 notified=bool(item.get("notified", False)),
                 created_at=str(item.get("created_at", "")),
                 completed_at=item.get("completed_at"),

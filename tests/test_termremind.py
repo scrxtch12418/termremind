@@ -10,7 +10,15 @@ from unittest import mock
 import pytest
 
 from termremind import cli, notifier, storage
-from termremind.models import Task, next_occurrence, normalize_tags, parse_due_spec, strip_markdown
+from termremind.models import (
+    Task,
+    next_occurrence,
+    normalize_tags,
+    parse_due_spec,
+    parse_weekdays,
+    strip_markdown,
+    task_occurs_on,
+)
 
 
 @pytest.fixture()
@@ -41,8 +49,30 @@ def test_next_occurrence_recurrences() -> None:
     # 2026-12-30 is Wednesday
     assert next_occurrence("2026-12-30 09:00", "daily", after=dt.datetime(2026, 12, 30, 9, 1)) == "2026-12-31 09:00"
     assert next_occurrence("2026-12-30 09:00", "weekly", after=dt.datetime(2026, 12, 30, 9, 1)) == "2027-01-06 09:00"
+    assert next_occurrence("2026-12-30 09:00", "biweekly", after=dt.datetime(2026, 12, 30, 9, 1)) == "2027-01-13 09:00"
     # Friday -> Monday on weekdays
     assert next_occurrence("2027-01-01 09:00", "weekdays", after=dt.datetime(2027, 1, 1, 9, 1)) == "2027-01-04 09:00"
+    # Monthly clamping: Jan 31 -> Feb 28 (2027 is non-leap)
+    assert next_occurrence("2027-01-31 10:00", "monthly", after=dt.datetime(2027, 1, 31, 10, 1)) == "2027-02-28 10:00"
+    # Yearly leap day clamping: Feb 29 2028 -> Feb 28 2029
+    assert next_occurrence("2028-02-29 10:00", "yearly", after=dt.datetime(2028, 2, 29, 10, 1)) == "2029-02-28 10:00"
+    # Custom weekdays (Mon, Wed, Fri) from Wed Dec 30 -> Fri Jan 1
+    wd = parse_weekdays("mon,wed,fri")
+    assert wd == [0, 2, 4]
+    assert next_occurrence("2026-12-30 09:00", "custom", after=dt.datetime(2026, 12, 30, 9, 1), weekdays=wd) == "2027-01-01 09:00"
+
+
+def test_task_occurs_on_projection() -> None:
+    monthly = Task(id=1, text="Pay rent", due_at="2027-01-31 09:00", repeat="monthly")
+    assert task_occurs_on(monthly, dt.date(2027, 1, 31)) is True
+    assert task_occurs_on(monthly, dt.date(2027, 2, 28)) is True
+    assert task_occurs_on(monthly, dt.date(2027, 2, 27)) is False
+    assert task_occurs_on(monthly, dt.date(2026, 12, 31)) is False
+
+    custom = Task(id=2, text="Gym", due_at="2027-01-01 07:00", repeat="custom", repeat_days=[0, 2, 4])
+    assert task_occurs_on(custom, dt.date(2027, 1, 1)) is True   # Fri
+    assert task_occurs_on(custom, dt.date(2027, 1, 2)) is False  # Sat
+    assert task_occurs_on(custom, dt.date(2027, 1, 4)) is True   # Mon
 
 
 def test_normalize_tags() -> None:
@@ -165,7 +195,8 @@ def test_strip_markdown_and_today_view(isolated_home: Path, tmp_path: Path, caps
         "## Week 1\n"
         "- [ ] **Step 1 — Setup** *(45m)*\n"
         "  - **Lab:** Install tools\n"
-        "  - **Done when:** Everything works\n",
+        "  - **Done when:** Everything works\n"
+        "- [x] **Step 0 — Intro**\n",
         encoding="utf-8",
     )
     assert cli.main(["link", str(md_file)]) == 0
@@ -175,6 +206,23 @@ def test_strip_markdown_and_today_view(isolated_home: Path, tmp_path: Path, caps
     assert "45m" in out
     assert "*(45m)*" not in out
     assert "0/0" not in out
+    assert "[MD]" not in out
+    assert "(m1)" not in out
+
+    assert cli.main(["completed"]) == 0
+    comp_out = capsys.readouterr().out
+    assert "Step 0 — Intro" in comp_out
+    assert "Step 1 — Setup" in comp_out
+
+    assert cli.main(["add", "Monthly backup", "--at", "2027-01-15 20:00", "--repeat", "monthly"]) == 0
+    assert cli.main(["cal", "--month", "2027-02"]) == 0
+    cal_out = capsys.readouterr().out
+    assert "February 2027" in cal_out
+    assert "Monthly backup" in cal_out
+
+    assert cli.main(["cal", "--day", "2027-02-15"]) == 0
+    day_out = capsys.readouterr().out
+    assert "Monthly backup" in day_out
 
 
 def test_notifier_windows_passes_env_vars_no_shell_injection() -> None:
