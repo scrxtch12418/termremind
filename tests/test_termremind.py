@@ -233,3 +233,87 @@ def test_notifier_windows_passes_env_vars_no_shell_injection() -> None:
         env = run_mock.call_args.kwargs["env"]
         assert env["TERMREMIND_TITLE"] == "A & <B>"
         assert env["TERMREMIND_BODY"] == 'Line "1"'
+
+
+def test_long_past_recurrence_and_malformed_due_dates(isolated_home: Path) -> None:
+    ref = dt.datetime(2026, 12, 30, 13, 30)
+    for rep, kw in [
+        ("daily", {}),
+        ("weekly", {}),
+        ("biweekly", {}),
+        ("monthly", {}),
+        ("yearly", {}),
+        ("weekdays", {}),
+        ("custom", {"weekdays": [0, 2, 4]}),
+    ]:
+        nxt = next_occurrence("2020-01-01 09:00", rep, after=ref, **kw)
+        assert dt.datetime.strptime(nxt, "%Y-%m-%d %H:%M") > ref
+
+    # Malformed timestamps should not crash views or notifier.
+    bad = Task(id=1, text="Bad date", due_at="not-a-date")
+    assert bad.is_overdue(ref) is False
+    assert bad.is_due_today(ref) is False
+    assert task_occurs_on(bad, ref.date()) is False
+    storage.save_tasks([bad])
+    assert cli.main(["today"]) == 0
+    assert cli.main(["list"]) == 0
+    assert cli.main(["notify"]) == 0
+
+    with pytest.raises(ValueError, match="tomorrow"):
+        parse_due_spec(at="tomorrow 25:99", now=ref)
+
+
+def test_corrupt_tasks_json_raises_instead_of_wiping(isolated_home: Path) -> None:
+    tasks_path = isolated_home / "tasks.json"
+    tasks_path.write_text("{bad json", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Corrupt tasks file"):
+        storage.load_tasks()
+
+
+def test_atomic_write_preserves_mode_and_symlink(tmp_path: Path) -> None:
+    import stat
+    import sys
+
+    real = tmp_path / "real.md"
+    real.write_text("hello\n", encoding="utf-8")
+    if sys.platform != "win32":
+        real.chmod(0o644)
+        link = tmp_path / "link.md"
+        link.symlink_to(real)
+        storage._atomic_write_text(link, "updated\n")
+        assert link.is_symlink()
+        assert real.read_text(encoding="utf-8") == "updated\n"
+        assert stat.S_IMODE(real.stat().st_mode) == 0o644
+    else:
+        storage._atomic_write_text(real, "updated\n")
+        assert real.read_text(encoding="utf-8") == "updated\n"
+
+
+def test_add_days_edit_validation_strict_ids_and_done_next(isolated_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # --days without --at auto-picks next matching weekday at 09:00
+    assert cli.main(["add", "Workout", "--days", "mon,wed,fri"]) == 0
+    t = storage.load_tasks()[0]
+    assert t.repeat == "custom"
+    assert t.repeat_days == [0, 2, 4]
+    assert t.due_at is not None
+
+    # edit conflicts & --clear-due
+    assert cli.main(["edit", "1", "--days", "tue,thu", "--repeat", "daily"]) == 1
+    assert cli.main(["edit", "1", "--clear-due", "--repeat", "daily"]) == 1
+    assert cli.main(["edit", "1", "--clear-due"]) == 0
+    t = storage.load_tasks()[0]
+    assert t.due_at is None and t.repeat is None and t.repeat_days is None
+
+    # Strict ID parsing rejects weird strings like ttttt1
+    assert cli.main(["done", "ttttt1"]) == 1
+
+    # done next + completed --all
+    md = tmp_path / "plan.md"
+    md.write_text("\n".join(f"- [ ] Item {i}" for i in range(1, 20)) + "\n", encoding="utf-8")
+    assert cli.main(["link", str(md)]) == 0
+    assert cli.main(["done", "next"]) == 0
+    assert "- [x] Item 1" in md.read_text(encoding="utf-8")
+    assert cli.main(["completed"]) == 0
+    assert "Item 19" not in capsys.readouterr().out
+    assert cli.main(["completed", "--all"]) == 0
+    assert "Item 19" in capsys.readouterr().out

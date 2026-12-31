@@ -21,14 +21,14 @@ from .models import (
     parse_due_spec,
     parse_weekdays,
     progress_bar,
+    split_md_title,
     strip_markdown,
     task_occurs_on,
 )
 from .notifier import send_notification
 from .storage import (
-    get_linked_markdown_path,
+    load_linked_markdown_items,
     load_tasks,
-    parse_markdown_checklist,
     save_tasks,
     set_markdown_item_done,
 )
@@ -81,11 +81,37 @@ def _parse_inline_due(raw: str, default_date: Optional[dt.date] = None) -> Optio
     return parse_due_spec(at=s)
 
 
-def _split_clean_title(raw_title: str) -> tuple[str, str]:
-    m = re.match(r"^(.*?)\s*\*\(([^)]+)\)\*\s*$", raw_title.strip())
-    if m:
-        return strip_markdown(m.group(1)), m.group(2).strip()
-    return strip_markdown(raw_title), ""
+def _safe_addnstr(stdscr: "curses.window", y: int, x: int, text: str, n: int, attr: int = 0) -> None:
+    h, w = stdscr.getmaxyx()
+    if y < 0 or y >= h or x < 0 or x >= w or n <= 0:
+        return
+    max_n = min(n, w - x - (1 if y == h - 1 else 0))
+    if max_n <= 0:
+        return
+    try:
+        stdscr.addnstr(y, x, text, max_n, attr)
+    except curses.error:
+        pass
+
+
+def _safe_hline(stdscr: "curses.window", y: int, x: int, n: int) -> None:
+    h, w = stdscr.getmaxyx()
+    if 0 <= y < h and 0 <= x < w and n > 0:
+        try:
+            stdscr.hline(y, x, curses.ACS_HLINE, min(n, w - x))
+        except curses.error:
+            pass
+
+
+def _safe_vline(stdscr: "curses.window", x: int, y_start: int, y_end: int) -> None:
+    h, w = stdscr.getmaxyx()
+    if not (0 <= x < w):
+        return
+    for ry in range(max(0, y_start), min(h, y_end)):
+        try:
+            stdscr.addch(ry, x, curses.ACS_VLINE)
+        except curses.error:
+            pass
 
 
 def _add_task_dialog(stdscr: "curses.window", tasks: list[Task], default_date: Optional[dt.date] = None) -> str:
@@ -154,8 +180,8 @@ def _draw_calendar_view(
     split_x = max(36, int(w * 0.52)) if w >= 76 else w - 1
 
     month_hdr = cal_date.strftime("%B %Y")
-    stdscr.addnstr(3, 2, f"<  {month_hdr}  >", split_x - 3, curses.color_pair(2) | curses.A_BOLD)
-    stdscr.addnstr(4, 2, "Mon  Tue  Wed  Thu  Fri  Sat  Sun", split_x - 3, curses.A_DIM)
+    _safe_addnstr(stdscr, 3, 2, f"<  {month_hdr}  >", split_x - 3, curses.color_pair(2) | curses.A_BOLD)
+    _safe_addnstr(stdscr, 4, 2, "Mon  Tue  Wed  Thu  Fri  Sat  Sun", split_x - 3, curses.A_DIM)
 
     y = 6
     for week in weeks:
@@ -178,27 +204,23 @@ def _draw_calendar_view(
             else:
                 attr = curses.A_NORMAL
             if x + 3 < split_x:
-                stdscr.addnstr(y, x, label, 3, attr)
+                _safe_addnstr(stdscr, y, x, label, 3, attr)
             x += 5
         y += 2
 
     if y + 1 < h - 2:
-        stdscr.addnstr(y + 1, 2, "h/l day · j/k week · [/] month · t today · a add", split_x - 3, curses.A_DIM)
+        _safe_addnstr(stdscr, y + 1, 2, "h/l day · j/k week · [/] month · t today · a add", split_x - 3, curses.A_DIM)
 
     # Right agenda pane for selected day
     if w >= 76:
-        for ry in range(3, max(3, h - 2)):
-            try:
-                stdscr.addch(ry, split_x, curses.ACS_VLINE)
-            except curses.error:
-                pass
+        _safe_vline(stdscr, split_x, 3, h - 2)
         dx = split_x + 2
         dw = max(10, w - dx - 1)
-        stdscr.addnstr(3, dx, cal_date.strftime("%a, %b %d, %Y"), dw, curses.color_pair(2) | curses.A_BOLD)
+        _safe_addnstr(stdscr, 3, dx, cal_date.strftime("%a, %b %d, %Y"), dw, curses.color_pair(2) | curses.A_BOLD)
         hits = [t for t in tasks if task_occurs_on(t, cal_date)]
         ay = 5
         if not hits:
-            stdscr.addnstr(ay, dx, "No tasks scheduled. Press 'a' to add one here.", dw, curses.A_DIM)
+            _safe_addnstr(stdscr, ay, dx, "No tasks scheduled. Press 'a' to add one here.", dw, curses.A_DIM)
         else:
             for t in hits:
                 if ay >= h - 2:
@@ -210,7 +232,7 @@ def _draw_calendar_view(
                     if ay >= h - 2:
                         break
                     attr = curses.color_pair(5) if t.is_overdue() else curses.A_NORMAL
-                    stdscr.addnstr(ay, dx, wrapped, dw, attr)
+                    _safe_addnstr(stdscr, ay, dx, wrapped, dw, attr)
                     ay += 1
                 ay += 1
 
@@ -233,14 +255,12 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
     status_msg = "j/k move · Space toggle · a add · d delete · Tab view · n notify · q quit"
 
     while True:
-        tasks = load_tasks()
-        md_path = get_linked_markdown_path()
-        md_items: list[MarkdownItem] = []
-        if md_path is not None:
-            try:
-                md_items, _ = parse_markdown_checklist(md_path)
-            except OSError:
-                md_items = []
+        try:
+            tasks = load_tasks()
+        except RuntimeError as exc:
+            status_msg = str(exc)
+            tasks = []
+        md_path, md_items = load_linked_markdown_items()
 
         pending_tasks = [t for t in tasks if not t.done]
         pending_tasks.sort(key=lambda t: (0 if t.is_overdue() else 1, t.due_at or "9999", t.id))
@@ -265,17 +285,17 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
         remaining = total_all - total_done
         bar = progress_bar(total_done, total_all, width=12)
         header = f" termremind  |  {bar}  |  Done: {total_done}  Left: {remaining}"
-        stdscr.addnstr(0, 0, header, max(1, w - 1), curses.color_pair(2) | curses.A_BOLD)
+        _safe_addnstr(stdscr, 0, 0, header, max(1, w - 1), curses.color_pair(2) | curses.A_BOLD)
 
         tx = 1
         for i, name in enumerate(tabs):
             label = f" [{name}] " if i == tab_idx else f"  {name}  "
             attr = (curses.A_REVERSE | curses.A_BOLD) if i == tab_idx else curses.A_DIM
             if tx < w - 1:
-                stdscr.addnstr(1, tx, label, w - tx - 1, attr)
+                _safe_addnstr(stdscr, 1, tx, label, w - tx - 1, attr)
             tx += len(label) + 1
 
-        stdscr.hline(2, 0, curses.ACS_HLINE, max(1, w - 1))
+        _safe_hline(stdscr, 2, 0, max(1, w - 1))
 
         if tab_idx == 2:
             _draw_calendar_view(stdscr, tasks, cal_date, h, w)
@@ -294,7 +314,7 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
                     if tab_idx == 1
                     else "All clear! Press 'a' to add a task or reminder."
                 )
-                stdscr.addnstr(4, 2, msg, max(1, w - 3), curses.A_DIM)
+                _safe_addnstr(stdscr, 4, 2, msg, max(1, w - 3), curses.A_DIM)
             else:
                 for row in range(list_h):
                     idx = scroll + row
@@ -322,29 +342,25 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
                     else:
                         assert isinstance(obj, MarkdownItem)
                         mark = "[x]" if obj.done else "[ ]"
-                        clean_title, duration = _split_clean_title(obj.title)
+                        clean_title, duration = split_md_title(obj.title)
                         dur = f" ({duration})" if duration else ""
                         line = f" {mark}  {clean_title}{dur}"
                         attr = curses.color_pair(1) if obj.done else curses.A_NORMAL
 
                     if is_sel:
                         attr = curses.A_REVERSE | curses.A_BOLD
-                    stdscr.addnstr(y, 0, line.ljust(min(max(0, split_x - 1), len(line))), max(1, split_x - 1), attr)
+                    _safe_addnstr(stdscr, y, 0, line.ljust(min(max(0, split_x - 1), len(line))), max(1, split_x - 1), attr)
 
             # Detail pane
             if w >= 78 and items:
-                for ry in range(3, max(3, h - 2)):
-                    try:
-                        stdscr.addch(ry, split_x, curses.ACS_VLINE)
-                    except curses.error:
-                        pass
+                _safe_vline(stdscr, split_x, 3, h - 2)
                 dx = split_x + 2
                 dw = max(10, w - dx - 1)
                 kind, obj = items[selected]
                 y = 3
                 if kind == "task":
                     assert isinstance(obj, Task)
-                    stdscr.addnstr(y, dx, obj.text, dw, curses.A_BOLD)
+                    _safe_addnstr(stdscr, y, dx, obj.text, dw, curses.A_BOLD)
                     y += 2
                     rep_label = format_repeat_label(obj.repeat, obj.repeat_days) or "none"
                     meta = [
@@ -358,39 +374,39 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
                     for key, val in meta:
                         if y >= h - 2:
                             break
-                        stdscr.addnstr(y, dx, f"{key:<11} {val}", dw, curses.color_pair(3))
+                        _safe_addnstr(stdscr, y, dx, f"{key:<11} {val}", dw, curses.color_pair(3))
                         y += 1
                     if obj.note and y < h - 3:
                         y += 1
                         for wrapped in textwrap.wrap(obj.note, width=dw):
                             if y >= h - 2:
                                 break
-                            stdscr.addnstr(y, dx, wrapped, dw)
+                            _safe_addnstr(stdscr, y, dx, wrapped, dw)
                             y += 1
                 else:
                     assert isinstance(obj, MarkdownItem)
-                    clean_title, duration = _split_clean_title(obj.title)
+                    clean_title, duration = split_md_title(obj.title)
                     if obj.section:
-                        stdscr.addnstr(y, dx, obj.section, dw, curses.color_pair(2) | curses.A_BOLD)
+                        _safe_addnstr(stdscr, y, dx, obj.section, dw, curses.color_pair(2) | curses.A_BOLD)
                         y += 1
                     for wrapped in textwrap.wrap(clean_title, width=dw):
                         if y >= h - 2:
                             break
-                        stdscr.addnstr(y, dx, wrapped, dw, curses.A_BOLD)
+                        _safe_addnstr(stdscr, y, dx, wrapped, dw, curses.A_BOLD)
                         y += 1
                     if duration and y < h - 2:
-                        stdscr.addnstr(y, dx, f"Estimated: {duration}", dw, curses.color_pair(3))
+                        _safe_addnstr(stdscr, y, dx, f"Estimated: {duration}", dw, curses.color_pair(3))
                         y += 1
                     y += 1
                     for detail in obj.details:
                         for wrapped in textwrap.wrap(f"- {strip_markdown(detail)}", width=dw):
                             if y >= h - 2:
                                 break
-                            stdscr.addnstr(y, dx, wrapped, dw)
+                            _safe_addnstr(stdscr, y, dx, wrapped, dw)
                             y += 1
 
-        stdscr.hline(max(0, h - 2), 0, curses.ACS_HLINE, max(1, w - 1))
-        stdscr.addnstr(max(0, h - 1), 1, status_msg, max(1, w - 2), curses.A_DIM)
+        _safe_hline(stdscr, max(0, h - 2), 0, max(1, w - 1))
+        _safe_addnstr(stdscr, max(0, h - 1), 1, status_msg, max(1, w - 2), curses.A_DIM)
         stdscr.refresh()
 
         ch = stdscr.getch()
@@ -452,16 +468,20 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
                     assert isinstance(obj, MarkdownItem)
                     if md_path is not None:
                         set_markdown_item_done(md_path, obj.index, not obj.done)
-                        status_msg = f"{'Completed' if not obj.done else 'Reopened'}: {_split_clean_title(obj.title)[0]}"
+                        status_msg = f"{'Completed' if not obj.done else 'Reopened'}: {split_md_title(obj.title)[0]}"
             elif ch == ord("a"):
                 status_msg = _add_task_dialog(stdscr, tasks)
             elif ch == ord("d") and items:
                 kind, obj = items[selected]
                 if kind == "task":
                     assert isinstance(obj, Task)
-                    tasks = [t for t in tasks if t.id != obj.id]
-                    save_tasks(tasks)
-                    status_msg = f"Deleted: {obj.text}"
+                    ans = _prompt_line(stdscr, f"Delete '{obj.text[:35]}'? (y/N):")
+                    if ans and ans.lower() in ("y", "yes"):
+                        tasks = [t for t in tasks if t.id != obj.id]
+                        save_tasks(tasks)
+                        status_msg = f"Deleted: {obj.text}"
+                    else:
+                        status_msg = "Delete cancelled."
                 else:
                     status_msg = "Checklist items are managed directly in your linked file."
             elif ch == ord("n") and items:
@@ -471,7 +491,7 @@ def _run_curses_ui(stdscr: "curses.window") -> None:
                     ok = send_notification("termremind", obj.text)
                 else:
                     assert isinstance(obj, MarkdownItem)
-                    ok = send_notification("termremind", _split_clean_title(obj.title)[0])
+                    ok = send_notification("termremind", split_md_title(obj.title)[0])
                 status_msg = "Notification sent!" if ok else "Notification failed (check OS notifier)"
 
 

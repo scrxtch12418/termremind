@@ -52,28 +52,33 @@ def _python_runner(gui: bool = False) -> str:
 # Linux: systemd --user
 # ---------------------------------------------------------------------------
 
+def _linux_service_unit(description: str, exec_args: str) -> str:
+    py = _python_runner()
+    uid = os.getuid()
+    data_dir = get_data_dir()
+    display = os.environ.get("DISPLAY", ":0")
+    return f"""[Unit]
+Description={description}
+
+[Service]
+Type=oneshot
+Environment=DISPLAY={display}
+Environment=XDG_RUNTIME_DIR=/run/user/{uid}
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus
+Environment=TERMREMIND_HOME={data_dir}
+ExecStart={py} -m termremind {exec_args}
+"""
+
+
 def _install_linux(t: dt.time) -> str:
     if not shutil.which("systemctl"):
         raise RuntimeError("systemctl not found. On non-systemd Linux, schedule `termremind notify` via cron.")
 
     unit_dir = _systemd_user_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
-    py = _python_runner()
-    uid = os.getuid()
     hhmm = t.strftime("%H:%M")
-    data_dir = get_data_dir()
 
-    daily_service = f"""[Unit]
-Description=termremind daily digest notification
-
-[Service]
-Type=oneshot
-Environment=DISPLAY=:0
-Environment=XDG_RUNTIME_DIR=/run/user/{uid}
-Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus
-Environment=TERMREMIND_HOME={data_dir}
-ExecStart={py} -m termremind notify --daily
-"""
+    daily_service = _linux_service_unit("termremind daily digest notification", "notify --daily")
     daily_timer = f"""[Unit]
 Description=Run termremind daily digest at {hhmm}
 
@@ -84,17 +89,7 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """
-    check_service = f"""[Unit]
-Description=termremind due reminder checker
-
-[Service]
-Type=oneshot
-Environment=DISPLAY=:0
-Environment=XDG_RUNTIME_DIR=/run/user/{uid}
-Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus
-Environment=TERMREMIND_HOME={data_dir}
-ExecStart={py} -m termremind notify
-"""
+    check_service = _linux_service_unit("termremind due reminder checker", "notify")
     check_timer = """[Unit]
 Description=Check termremind due reminders every minute
 

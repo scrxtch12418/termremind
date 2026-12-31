@@ -78,11 +78,11 @@ termremind
 |---|---|
 | `termremind` / `termremind tui` | Launch interactive terminal UI (`Pending` · `Completed` · `Calendar` · `All`) |
 | `termremind today` | Show overdue, due-today, high-priority, and next-up items |
-| `termremind completed` | Show completed items alongside everything still to do |
+| `termremind completed [--all]` | Show completed items alongside everything still to do |
 | `termremind cal [--month YYYY-MM \| --day YYYY-MM-DD \| --next]` | Month calendar grid with projected recurring tasks |
 | `termremind list [--pending\|--done\|--overdue] [--tag TAG] [--priority P]` | List all tasks |
 | `termremind add "text" [--in 30m \| --time 21:00 \| --at "..."] [--repeat ...] [--days mon,wed,fri] [-p ...] [-t ...] [--note "..."]` | Add a task or reminder |
-| `termremind done <id \| mN>` | Complete a task (recurring tasks advance automatically) |
+| `termremind done <id \| next \| mN>` | Complete a task (recurring tasks advance automatically) or next linked checklist item |
 | `termremind undo <id \| mN>` | Reopen a completed task |
 | `termremind edit <id> [--text ...] [--at ... \| --clear-due] [--repeat ...] [--days ...] [-p ...] [-t ...]` | Edit an existing task |
 | `termremind rm <id>` | Delete a task |

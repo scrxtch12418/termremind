@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import re
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
 
@@ -26,6 +27,7 @@ from .models import (
     parse_due_spec,
     parse_weekdays,
     progress_bar,
+    split_md_title,
     strip_markdown,
     task_occurs_on,
 )
@@ -34,6 +36,7 @@ from .scheduler import install_timer, remove_timer, timer_status
 from .storage import (
     get_linked_markdown_path,
     load_config,
+    load_linked_markdown_items,
     load_tasks,
     parse_markdown_checklist,
     save_config,
@@ -65,23 +68,12 @@ def _format_tags(tags: list[str]) -> str:
     return " ".join(f"#{t}" for t in tags) if tags else ""
 
 
-def _load_md_items() -> tuple[Optional[Path], list[MarkdownItem]]:
-    md_path = get_linked_markdown_path()
-    if md_path is None:
-        return None, []
-    try:
-        items, _ = parse_markdown_checklist(md_path)
-        return md_path, items
-    except OSError:
-        return md_path, []
+_TASK_ID_RE = re.compile(r"^#?t?(\d+)$")
 
 
-def _split_md_title(raw_title: str) -> tuple[str, str]:
-    """Extract optional trailing *(duration/meta)* tag from a Markdown checklist title."""
-    m = re.match(r"^(.*?)\s*\*\(([^)]+)\)\*\s*$", raw_title.strip())
-    if m:
-        return strip_markdown(m.group(1)), m.group(2).strip()
-    return strip_markdown(raw_title), ""
+def _parse_task_id(raw: str) -> Optional[int]:
+    m = _TASK_ID_RE.fullmatch(raw.strip().lower())
+    return int(m.group(1)) if m else None
 
 
 def _format_detail_rich(detail: str) -> "Text":
@@ -162,11 +154,12 @@ def _cmd_add(args: argparse.Namespace) -> int:
 
 def _cmd_list(args: argparse.Namespace) -> int:
     all_tasks = load_tasks()
-    md_path, md_items = _load_md_items()
+    _md_path, all_md_items = load_linked_markdown_items()
     if args.no_md:
-        md_items = []
+        all_md_items = []
 
     tasks = list(all_tasks)
+    md_items = list(all_md_items)
     if args.pending:
         tasks = [t for t in tasks if not t.done]
         md_items = [i for i in md_items if not i.done]
@@ -184,8 +177,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
         tasks = [t for t in tasks if t.priority == args.priority]
         md_items = []
 
-    all_done = sum(1 for t in all_tasks if t.done) + (sum(1 for i in _load_md_items()[1] if i.done) if not args.no_md else 0)
-    all_total = len(all_tasks) + (len(_load_md_items()[1]) if not args.no_md else 0)
+    all_done = sum(1 for t in all_tasks if t.done) + sum(1 for i in all_md_items if i.done)
+    all_total = len(all_tasks) + len(all_md_items)
     bar = progress_bar(all_done, all_total, width=14)
 
     if HAS_RICH:
@@ -211,25 +204,25 @@ def _cmd_list(args: argparse.Namespace) -> int:
             tbl.add_row(f"#{t.id}", mark, pri_col, text, _format_tags(t.tags) or "—", due)
 
         for i in md_items:
-            clean_title, duration = _split_md_title(i.title)
+            clean_title, duration = split_md_title(i.title)
             mark = "[green]✓[/green]" if i.done else "[dim]·[/dim]"
             text = f"[dim strike]{clean_title}[/dim strike]" if i.done else clean_title
-            tbl.add_row(f"·", mark, "normal", text, "—", duration or "—")
+            tbl.add_row("·", mark, "normal", text, "—", duration or "—")
 
         console.print(tbl)
     else:
         _render_tasks_plain(tasks, f"Tasks {bar}")
         for i in md_items:
-            clean_title, duration = _split_md_title(i.title)
+            clean_title, duration = split_md_title(i.title)
             mark = "x" if i.done else " "
             dur = f" ({duration})" if duration else ""
             print(f"  [{mark}] {clean_title}{dur}")
     return 0
 
 
-def _cmd_completed(_args: argparse.Namespace) -> int:
+def _cmd_completed(args: argparse.Namespace) -> int:
     tasks = load_tasks()
-    _md_path, md_items = _load_md_items()
+    _md_path, md_items = load_linked_markdown_items()
 
     done_tasks = [t for t in tasks if t.done]
     pending_tasks = [t for t in tasks if not t.done]
@@ -259,7 +252,7 @@ def _cmd_completed(_args: argparse.Namespace) -> int:
             for t in done_tasks:
                 done_body.add_row("[green]✓[/green]", f"[dim strike]{t.text}[/dim strike]", t.completed_at or "")
             for i in done_md:
-                clean_title, _ = _split_md_title(i.title)
+                clean_title, _ = split_md_title(i.title)
                 done_body.add_row("[green]✓[/green]", f"[dim strike]{clean_title}[/dim strike]", "")
         else:
             done_body.add_row("", "[dim]Nothing completed yet.[/dim]", "")
@@ -286,11 +279,12 @@ def _cmd_completed(_args: argparse.Namespace) -> int:
                 if t.is_overdue():
                     meta = f"[red]{meta} DUE[/red]"
                 rem_body.add_row("[dim]○[/dim]", t.text, meta)
-            for i in pending_md[:15]:
-                clean_title, duration = _split_md_title(i.title)
+            shown_md = pending_md if args.all else pending_md[:15]
+            for i in shown_md:
+                clean_title, duration = split_md_title(i.title)
                 rem_body.add_row("[dim]○[/dim]", clean_title, duration)
-            if len(pending_md) > 15:
-                rem_body.add_row("", f"[dim]... and {len(pending_md) - 15} more[/dim]", "")
+            if not args.all and len(pending_md) > 15:
+                rem_body.add_row("", f"[dim]... and {len(pending_md) - 15} more (run: termremind completed --all)[/dim]", "")
         else:
             rem_body.add_row("", "[bold green]Everything is done![/bold green]", "")
 
@@ -311,12 +305,15 @@ def _cmd_completed(_args: argparse.Namespace) -> int:
         for t in done_tasks:
             print(f"  [x] {t.text} ({t.completed_at or 'done'})")
         for i in done_md:
-            print(f"  [x] {_split_md_title(i.title)[0]}")
+            print(f"  [x] {split_md_title(i.title)[0]}")
         print(f"\nStill To Do ({total_pending}):")
         for t in pending_tasks:
             print(f"  [ ] {t.text}" + (f" @ {t.due_at}" if t.due_at else ""))
-        for i in pending_md:
-            print(f"  [ ] {_split_md_title(i.title)[0]}")
+        shown_md = pending_md if args.all else pending_md[:15]
+        for i in shown_md:
+            print(f"  [ ] {split_md_title(i.title)[0]}")
+        if not args.all and len(pending_md) > 15:
+            print(f"  ... and {len(pending_md) - 15} more (run: termremind completed --all)")
     return 0
 
 
@@ -450,7 +447,7 @@ def _cmd_today(_args: argparse.Namespace) -> int:
         if not t.done and t not in overdue and t not in due_today and t not in high_pri
     ]
 
-    md_path, md_items = _load_md_items()
+    md_path, md_items = load_linked_markdown_items()
     md_done = sum(1 for i in md_items if i.done)
     md_next = next((i for i in md_items if not i.done), None)
 
@@ -519,7 +516,7 @@ def _cmd_today(_args: argparse.Namespace) -> int:
             )
 
         if md_next is not None:
-            clean_title, duration = _split_md_title(md_next.title)
+            clean_title, duration = split_md_title(md_next.title)
             card = Text()
             if md_next.section:
                 card.append(md_next.section, style="bold cyan")
@@ -591,9 +588,9 @@ def _cmd_today(_args: argparse.Namespace) -> int:
         if high_pri:
             _render_tasks_plain(high_pri, "\nHigh Priority:")
         if md_next is not None:
-            clean_title, duration = _split_md_title(md_next.title)
+            clean_title, duration = split_md_title(md_next.title)
             dur_str = f" ({duration})" if duration else ""
-            print(f"\nNext Up:")
+            print("\nNext Up:")
             if md_next.section:
                 print(f"  [{md_next.section}]")
             print(f"  {clean_title}{dur_str}")
@@ -606,24 +603,37 @@ def _cmd_today(_args: argparse.Namespace) -> int:
 
 def _toggle_ref(ref: str, done: bool) -> int:
     clean = ref.strip().lower()
+    if done and clean == "next":
+        md_path, md_items = load_linked_markdown_items()
+        if md_path is None:
+            print("No Markdown file linked. Run: termremind link <file.md>", file=sys.stderr)
+            return 1
+        nxt = next((i for i in md_items if not i.done), None)
+        if nxt is None:
+            print("No pending checklist items left!")
+            return 0
+        item = set_markdown_item_done(md_path, nxt.index, True)
+        print(f"Marked done: {split_md_title(item.title)[0]}")
+        return 0
+
     if clean.startswith("m") and clean[1:].isdigit():
         md_path = get_linked_markdown_path()
         if md_path is None:
             print("No Markdown file linked. Run: termremind link <file.md>", file=sys.stderr)
             return 1
         item = set_markdown_item_done(md_path, int(clean[1:]), done)
-        print(f"Marked {'done' if done else 'pending'}: {_split_md_title(item.title)[0]}")
+        print(f"Marked {'done' if done else 'pending'}: {split_md_title(item.title)[0]}")
         return 0
 
-    tid_str = clean.lstrip("#t")
-    if not tid_str.isdigit():
-        print("Specify a task id (e.g. `1`) or checklist item (e.g. `m1`).", file=sys.stderr)
+    tid = _parse_task_id(clean)
+    if tid is None:
+        print("Specify a task id (e.g. `1`), `next`, or checklist item (e.g. `m1`).", file=sys.stderr)
         return 1
 
     tasks = load_tasks()
-    task = _find_task(tasks, int(tid_str))
+    task = _find_task(tasks, tid)
     if not task:
-        print(f"Task #{tid_str} not found.", file=sys.stderr)
+        print(f"Task #{tid} not found.", file=sys.stderr)
         return 1
 
     if done and task.repeat and task.due_at:
@@ -651,13 +661,18 @@ def _cmd_undo(args: argparse.Namespace) -> int:
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:
-    tid_str = args.target.strip().lstrip("#t")
-    if not tid_str.isdigit():
+    tid = _parse_task_id(args.target)
+    if tid is None:
         raise ValueError("Provide a numeric task ID, e.g. `termremind edit 1 --text '...'`.")
+    if args.days and args.repeat and args.repeat not in ("custom", "none"):
+        raise ValueError("Use --days for custom weekday repeats (without combining with --repeat).")
+    if args.clear_due and (args.repeat not in (None, "none") or args.days):
+        raise ValueError("Cannot combine --clear-due with --repeat or --days.")
+
     tasks = load_tasks()
-    task = _find_task(tasks, int(tid_str))
+    task = _find_task(tasks, tid)
     if not task:
-        print(f"Task #{tid_str} not found.", file=sys.stderr)
+        print(f"Task #{tid} not found.", file=sys.stderr)
         return 1
 
     if args.text is not None:
@@ -679,6 +694,8 @@ def _cmd_edit(args: argparse.Namespace) -> int:
     if args.days is not None:
         task.repeat_days = parse_weekdays(args.days)
         task.repeat = "custom" if task.repeat_days else None
+        if task.repeat and not task.due_at:
+            raise ValueError("Setting --days requires a due time (or add one with --time/--at).")
     elif args.repeat is not None:
         task.repeat = None if args.repeat == "none" else args.repeat
         if task.repeat != "custom":
@@ -692,11 +709,10 @@ def _cmd_edit(args: argparse.Namespace) -> int:
 
 
 def _cmd_rm(args: argparse.Namespace) -> int:
-    tid_str = args.target.strip().lstrip("#t")
-    if not tid_str.isdigit():
+    tid = _parse_task_id(args.target)
+    if tid is None:
         print("Provide a numeric task ID, e.g. `termremind rm 1`.", file=sys.stderr)
         return 1
-    tid = int(tid_str)
     tasks = load_tasks()
     kept = [t for t in tasks if t.id != tid]
     if len(kept) == len(tasks):
@@ -730,7 +746,6 @@ def _cmd_search(args: argparse.Namespace) -> int:
 def _cmd_export(args: argparse.Namespace) -> int:
     tasks = load_tasks()
     if args.format == "json":
-        from dataclasses import asdict
         out = json.dumps([asdict(t) for t in tasks], indent=2)
     else:
         lines = ["# termremind Tasks", ""]
@@ -789,13 +804,13 @@ def _cmd_notify(args: argparse.Namespace) -> int:
     if args.daily:
         overdue_n = sum(1 for t in tasks if t.is_overdue(now))
         today_n = sum(1 for t in tasks if t.is_due_today(now) and not t.is_overdue(now))
-        _md_path, md_items = _load_md_items()
+        _md_path, md_items = load_linked_markdown_items()
         pending_n = sum(1 for t in tasks if not t.done) + sum(1 for i in md_items if not i.done)
         lines = [f"Pending: {pending_n} | Due today: {today_n} | Overdue: {overdue_n}"]
 
         md_next = next((i for i in md_items if not i.done), None)
         if md_next is not None:
-            lines.append(f"Next up: {_split_md_title(md_next.title)[0]}")
+            lines.append(f"Next up: {split_md_title(md_next.title)[0]}")
 
         if pending_n or md_next is not None:
             send_notification("termremind Daily Digest", "\n".join(lines), urgency="normal")
@@ -859,7 +874,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("tui", help="Launch interactive terminal UI (default)")
     sub.add_parser("today", help="Show overdue, due-today, high-priority, and next-up items")
-    sub.add_parser("completed", help="Show completed items and what remains to be done")
+    pcomp = sub.add_parser("completed", help="Show completed items and what remains to be done")
+    pcomp.add_argument("--all", action="store_true", help="Show all remaining checklist items without truncating")
 
     pc = sub.add_parser("calendar", aliases=["cal"], help="Show month calendar with scheduled & recurring tasks")
     pc.add_argument("--month", help="Month to display ('YYYY-MM')")

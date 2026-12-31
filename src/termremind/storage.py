@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 from dataclasses import asdict
@@ -42,14 +43,21 @@ def get_config_path() -> Path:
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    target = path.resolve() if path.is_symlink() else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing_mode: Optional[int] = None
+    if target.exists():
+        existing_mode = stat.S_IMODE(target.stat().st_mode)
+
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_name, path)
+        if existing_mode is not None and sys.platform != "win32":
+            os.chmod(tmp_name, existing_mode)
+        os.replace(tmp_name, target)
     except Exception:
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)
@@ -80,17 +88,25 @@ def load_tasks() -> list[Task]:
         return []
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return []
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Corrupt tasks file at {path}: {exc}. Fix or move it before retrying."
+        ) from exc
     if not isinstance(raw, list):
-        return []
+        raise RuntimeError(
+            f"Corrupt tasks file at {path}: expected a JSON list. Fix or move it before retrying."
+        )
     tasks: list[Task] = []
     for item in raw:
         if not isinstance(item, dict) or "id" not in item or "text" not in item:
             continue
+        try:
+            tid = int(item["id"])
+        except (ValueError, TypeError):
+            continue
         tasks.append(
             Task(
-                id=int(item["id"]),
+                id=tid,
                 text=str(item["text"]),
                 done=bool(item.get("done", False)),
                 priority=str(item.get("priority", "normal")),
@@ -118,6 +134,18 @@ def get_linked_markdown_path() -> Optional[Path]:
         return None
     p = Path(cfg.linked_markdown).expanduser()
     return p if p.exists() else None
+
+
+def load_linked_markdown_items() -> tuple[Optional[Path], list[MarkdownItem]]:
+    """Load checklist items from the currently linked Markdown file, if any."""
+    md_path = get_linked_markdown_path()
+    if md_path is None:
+        return None, []
+    try:
+        items, _ = parse_markdown_checklist(md_path)
+        return md_path, items
+    except OSError:
+        return md_path, []
 
 
 def parse_markdown_checklist(path: Path) -> tuple[list[MarkdownItem], list[str]]:

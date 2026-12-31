@@ -22,13 +22,24 @@ def now_local() -> dt.datetime:
 
 
 def parse_dt(value: Optional[str]) -> Optional[dt.datetime]:
+    """Parse 'YYYY-MM-DD HH:MM', returning None if empty or malformed."""
     if not value:
         return None
-    return dt.datetime.strptime(value, DATETIME_FMT)
+    try:
+        return dt.datetime.strptime(value, DATETIME_FMT)
+    except (ValueError, TypeError):
+        return None
 
 
 def format_dt(value: dt.datetime) -> str:
     return value.strftime(DATETIME_FMT)
+
+
+def _parse_hhmm(raw: str, label: str = "time") -> dt.time:
+    try:
+        return dt.datetime.strptime(raw.strip(), "%H:%M").time()
+    except ValueError as exc:
+        raise ValueError(f"Invalid {label}. Use 24-hour 'HH:MM', e.g. '21:00'.") from exc
 
 
 def parse_due_spec(
@@ -48,12 +59,10 @@ def parse_due_spec(
         if lower == "tomorrow":
             return format_dt((ref + dt.timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0))
         if lower.startswith("tomorrow "):
-            t_part = raw.split(None, 1)[1].strip()
-            t_val = dt.datetime.strptime(t_part, "%H:%M").time()
+            t_val = _parse_hhmm(raw.split(None, 1)[1], "time after 'tomorrow'")
             return format_dt(dt.datetime.combine(ref.date() + dt.timedelta(days=1), t_val))
         if lower.startswith("today "):
-            t_part = raw.split(None, 1)[1].strip()
-            t_val = dt.datetime.strptime(t_part, "%H:%M").time()
+            t_val = _parse_hhmm(raw.split(None, 1)[1], "time after 'today'")
             return format_dt(dt.datetime.combine(ref.date(), t_val))
 
         for fmt in (DATETIME_FMT, "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
@@ -80,10 +89,7 @@ def parse_due_spec(
         return format_dt(target.replace(second=0, microsecond=0))
 
     if time_only:
-        try:
-            t_val = dt.datetime.strptime(time_only.strip(), "%H:%M").time()
-        except ValueError as exc:
-            raise ValueError("Invalid --time value. Use 24-hour 'HH:MM', e.g. '21:00'.") from exc
+        t_val = _parse_hhmm(time_only, "--time value")
         target = dt.datetime.combine(ref.date(), t_val)
         if target <= ref:
             target += dt.timedelta(days=1)
@@ -147,7 +153,9 @@ def next_occurrence(
     weekdays: Optional[list[int]] = None,
 ) -> str:
     """Compute the next scheduled 'YYYY-MM-DD HH:MM' strictly after `after`."""
-    base = dt.datetime.strptime(due_at, DATETIME_FMT)
+    base = parse_dt(due_at)
+    if base is None:
+        raise ValueError(f"Invalid due_at timestamp: {due_at!r}")
     ref = after or now_local()
 
     if repeat == "daily":
@@ -269,6 +277,7 @@ _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+?)\*(?!\*)")
 _CODE_RE = re.compile(r"`([^`\n]+?)`")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+_TRAILING_META_RE = re.compile(r"^(.*?)\s*\*\(([^)]+)\)\*\s*$")
 
 
 def strip_markdown(text: str) -> str:
@@ -278,6 +287,14 @@ def strip_markdown(text: str) -> str:
     s = _ITALIC_RE.sub(r"\1", s)
     s = _CODE_RE.sub(r"\1", s)
     return s.strip()
+
+
+def split_md_title(raw_title: str) -> tuple[str, str]:
+    """Extract optional trailing *(duration/meta)* tag from a checklist title."""
+    m = _TRAILING_META_RE.match(raw_title.strip())
+    if m:
+        return strip_markdown(m.group(1)), m.group(2).strip()
+    return strip_markdown(raw_title), ""
 
 
 def progress_bar(done: int, total: int, width: int = 20, unicode_chars: bool = True) -> str:
